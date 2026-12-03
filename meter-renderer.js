@@ -47544,7 +47544,7 @@ try {
       } else if (activeTokenView === 'tokens') renderActiveHeatView();
       positionFloatingPanels('panel-tokens');
       const hasCachedHistory = Boolean(ANTIGRAVITY_TOKEN_DATA.updatedAt || ANTIGRAVITY_TOKEN_DATA.summary?.grandTotalTokens);
-      if (!hasCachedHistory || !lastHistorySync || (Date.now() - lastHistorySync) > 15000) {
+      if (!hasCachedHistory || !lastHistorySync || (Date.now() - lastHistorySync) > 1500) {
         void syncTokenHistoryFromHost(false);
       }
       if (!accountsUiState?.overview && typeof refreshAccountsOverview === 'function') {
@@ -56772,7 +56772,7 @@ let activeCnyTimerId = null;
         dirtyTokenSubviews.requests = false;
         reqView.setAttribute?.('data-rendered-once', 'true');
         renderRequestsLiveView({ force: forceReqs });
-        if (!lastHistorySync || (Date.now() - lastHistorySync) > 5000) {
+        if (!lastHistorySync || (Date.now() - lastHistorySync) > 1500) {
           lastRequestsLiveSyncAt = Date.now();
           void syncTokenHistoryFromHost(false);
         }
@@ -70353,6 +70353,19 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
         syncPendingAutomaticHistory();
       }
     }
+  }
+
+  const onHistoryVisibilityChange = () => {
+    if (state.disposed || document.hidden || historySyncBusy) return;
+    if (!lastHistorySync || (Date.now() - lastHistorySync) > 2000) {
+      void syncTokenHistoryFromHost(false);
+    }
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onHistoryVisibilityChange);
+    earlyDisposeHooks.push(() => {
+      try { document.removeEventListener?.('visibilitychange', onHistoryVisibilityChange); } catch { }
+    });
   }
 
   function openGithubRepo(pathSuffix = '') {
@@ -149783,7 +149796,10 @@ if (typeof dismissNextPromptSuggestion === 'function') dismissNextPromptSuggesti
     const isPanelShownNow = (node) => Boolean(node && node.hidden === false);
     const historyInView = isPanelShownNow(el('panel-tokens'))
       || (isPanelShownNow(el('panel')) && !isContextSettingsView && activeContextTab === 'speed');
-    if (Date.now() - lastHistorySync > (historyInView ? 15000 : 300000)) {
+    const historyPollIntervalMs = document.hidden
+      ? 60000
+      : (historyInView ? 5000 : 15000);
+    if (Date.now() - lastHistorySync > historyPollIntervalMs) {
       const isInitialSync = lastHistorySync === 0;
       lastHistorySync = Date.now();
       void syncTokenHistoryFromHost(false);
@@ -150031,7 +150047,7 @@ if (typeof dismissNextPromptSuggestion === 'function') dismissNextPromptSuggesti
   }
 
   globalThis.__AGContextMeter = {
-    buildId: '85d31fe6302895b3',
+    buildId: '56f3e972eaaded82',
     version: METER_RENDERER_VERSION,
     runWithFeedback,
     showFeedbackToast,

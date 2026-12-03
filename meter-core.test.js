@@ -1700,7 +1700,7 @@ test('2.31.2 model lineup: Gemini 4 Carbon (2026-11 vs 2026-12), Claude Opus/Son
   assert.equal(parsed.isPriced, true);
 });
 
-test('collectTokenHistoryAsync default branch (!options.agDir) clears activeScanPromise and refreshes after 15s TTL', async () => {
+test('collectTokenHistoryAsync default branch (!options.agDir) clears activeScanPromise, reuses cache when unchanged, and refreshes immediately on disk change', async () => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
@@ -1742,7 +1742,13 @@ test('collectTokenHistoryAsync default branch (!options.agDir) clears activeScan
     const r1 = await collectTokenHistoryAsync({ force: true, userStatus: mockUserStatus });
     assert.equal(r1.summary.grandTotalTokens, 1700);
 
-    // 追加新一轮 PLANNER_RESPONSE 步骤
+    // 磁盘无变化时（+5000ms）：force: false 命中快速磁盘指纹缓存，直接复用内存快照
+    fakeNow += 5000;
+    const rUnchanged = await collectTokenHistoryAsync({ force: false, userStatus: mockUserStatus });
+    assert.equal(rUnchanged, r1);
+    assert.equal(rUnchanged.summary.grandTotalTokens, 1700);
+
+    // 追加新一轮 PLANNER_RESPONSE 步骤（仍在 15s 内）：force: false 必须释放已完成的 activeScanPromise 并穿透缓存立即重扫出最新 6100 tokens
     fs.appendFileSync(
       transcriptPath,
       JSON.stringify({
@@ -1758,16 +1764,10 @@ test('collectTokenHistoryAsync default branch (!options.agDir) clears activeScan
       'utf8'
     );
 
-    // TTL 15s 内：force: false 返回内存缓存
-    fakeNow += 5000;
-    const rWithinTtl = await collectTokenHistoryAsync({ force: false, userStatus: mockUserStatus });
-    assert.equal(rWithinTtl.summary.grandTotalTokens, 1700);
-
-    // 跨过 15s TTL（+16000ms）：force: false 必须释放已完成的 activeScanPromise 并重扫出最新 6100 tokens！
-    fakeNow += 12000;
-    const rAfterTtl = await collectTokenHistoryAsync({ force: false, userStatus: mockUserStatus });
-    assert.equal(rAfterTtl.summary.grandTotalTokens, 6100);
-    assert.equal(rAfterTtl.summary.todayTokens, 6100);
+    fakeNow += 1000;
+    const rAfterWrite = await collectTokenHistoryAsync({ force: false, userStatus: mockUserStatus });
+    assert.equal(rAfterWrite.summary.grandTotalTokens, 6100);
+    assert.equal(rAfterWrite.summary.todayTokens, 6100);
   } finally {
     Date.now = realDateNow;
     if (prevAgDir === undefined) delete process.env.AG_DIR;

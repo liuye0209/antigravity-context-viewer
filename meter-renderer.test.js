@@ -12610,3 +12610,89 @@ test('经典顶栏双入口交互与侧栏双弧额度环回归：顶底径向�
   assert.ok(srcMain.includes('#composer-status-bar[data-csb-width="tight"] {\n          flex-wrap: wrap !important;'), 'tight 模式下仍须允许换行并保持自动高度');
   assert.ok(srcMain.includes('const canSwitchQuotaScope = payload.accountScopeVerified !== false;'), '共享磁盘未校验归档邮箱不得篡改当前窗口 quotaState.accountScopeKey');
 });
+
+test('Token 历史实时刷新：展开 5 秒/收起 15 秒/隐藏 60 秒轮询，打开面板 1.5 秒门槛与切回前台即时同步', async () => {
+  let fakeNow = 1_770_500_000_000;
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNow])); }
+    static now() { return fakeNow; }
+  }
+  const historyCalls = [];
+  const h = harness(session(), {
+    Date: FakeDate,
+    window: {
+      __APP_CONFIG__: { csrfToken: 'test' },
+      contextMeterAPI: {
+        scan: () => new Promise(() => { }),
+        getTokenHistory: async (force) => {
+          historyCalls.push({ force: Boolean(force), at: fakeNow });
+          return {
+            ok: true,
+            data: {
+              updatedAt: '2026-12-03 22:50:00',
+              revision: `rev-${historyCalls.length}`,
+              summary: { grandTotalTokens: 10000 + historyCalls.length * 1000, todayTokens: 1000 * historyCalls.length },
+              dailyMap: { '2026-12-03': { total: 1000 * historyCalls.length, input: 500, cache: 300, output: 200, steps: historyCalls.length } }
+            }
+          };
+        }
+      }
+    }
+  });
+  const api = h.sandbox.__AGContextMeter;
+  const flushAsync = async () => {
+    for (let i = 0; i < 6; i++) await h.flush();
+  };
+  try {
+    await flushAsync();
+    const pTokens = h.elements.get('panel-tokens');
+    pTokens.hidden = true;
+    historyCalls.length = 0;
+
+    // 收起面板且前台可见：14 秒不触发，超过 15 秒触发一次非强制同步（不再等待 300 秒）
+    fakeNow += 14000;
+    h.tick();
+    await flushAsync();
+    assert.equal(historyCalls.length, 0, '收起面板 14 秒内不应触发周期同步');
+
+    fakeNow += 1500;
+    h.tick();
+    await flushAsync();
+    assert.equal(historyCalls.length, 1, '收起面板超过 15 秒应触发周期同步');
+    assert.equal(historyCalls[0].force, false);
+
+    // 窗口隐藏：20 秒不触发，超过 60 秒才触发后台轮询
+    historyCalls.length = 0;
+    h.sandbox.document.hidden = true;
+    fakeNow += 20000;
+    h.tick();
+    await flushAsync();
+    assert.equal(historyCalls.length, 0, '窗口隐藏时 20 秒不应触发轮询');
+
+    // 从隐藏切回前台（超过 2 秒）应通过 visibilitychange 立即同步
+    h.sandbox.document.hidden = false;
+    h.sandbox.document.dispatchEvent('visibilitychange');
+    await flushAsync();
+    assert.equal(historyCalls.length, 1, '窗口切回前台应立即触发非强制同步');
+    assert.equal(historyCalls[0].force, false);
+
+    // 点击打开 Token 面板：超过 1.5 秒即刻触发同步（不再受 15 秒门槛阻塞）
+    historyCalls.length = 0;
+    fakeNow += 2000;
+    h.elements.get('badge-tokens').click();
+    await flushAsync();
+    assert.equal(historyCalls.length, 1, '打开 Token 面板超过 1.5 秒应立即触发同步');
+    assert.equal(historyCalls[0].force, false);
+
+    // 面板展开期间：超过 5 秒即触发周期刷新（不再等待 15 秒）
+    historyCalls.length = 0;
+    pTokens.hidden = false;
+    fakeNow += 5500;
+    h.tick();
+    await flushAsync();
+    assert.equal(historyCalls.length, 1, 'Token 面板展开期间超过 5 秒应触发周期刷新');
+    assert.equal(historyCalls[0].force, false);
+  } finally {
+    api.dispose();
+  }
+});

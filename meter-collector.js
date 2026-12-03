@@ -11909,6 +11909,7 @@ function computeTokenHistoryFastDiskSig(options = {}) {
       }
     };
     const parts = [
+      `day:${formatLocalDateKey(new Date())}`,
       statOne(path.join(agDir, 'pricing_ledger_v1.json')),
       statOne(path.join(agDir, 'token_usage_archive_v2.json')),
       statOne(path.join(agDir, 'brain')),
@@ -11949,14 +11950,14 @@ function computeTokenHistoryFastDiskSig(options = {}) {
 async function collectTokenHistoryAsync(options = {}) {
   const scopeKey = getEffectiveScanScopeKey(options);
   const canCacheByScope = !options.fs && !options.hostFetcher && !options.customPlan;
-  if (!options.force && canCacheByScope && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && Date.now() - cachedTokenHistoryAt < 15000) {
-    return cachedTokenHistory;
-  }
-  if (!options.force && canCacheByScope && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && cachedTokenHistoryDiskSig && Date.now() - cachedTokenHistoryAt < 300000) {
-    const curDiskSig = computeTokenHistoryFastDiskSig(options);
-    if (curDiskSig && curDiskSig === cachedTokenHistoryDiskSig) {
-      incrementalReadStats.tokenHistoryDiskSigHits += 1;
-      cachedTokenHistoryAt = Date.now();
+  if (!options.force && canCacheByScope && cachedTokenHistory && cachedTokenHistoryScope === scopeKey) {
+    if (cachedTokenHistoryDiskSig && Date.now() - cachedTokenHistoryAt < 300000) {
+      const curDiskSig = computeTokenHistoryFastDiskSig(options);
+      if (curDiskSig && curDiskSig === cachedTokenHistoryDiskSig) {
+        incrementalReadStats.tokenHistoryDiskSigHits += 1;
+        return cachedTokenHistory;
+      }
+    } else if (!cachedTokenHistoryDiskSig && Date.now() - cachedTokenHistoryAt < 15000) {
       return cachedTokenHistory;
     }
   }
@@ -13416,9 +13417,16 @@ if (!isMainThread && workerData && workerData.agCollectorHistoryWorker && parent
 function collectTokenHistory(options = {}) {
   const scopeKey = getEffectiveScanScopeKey(options);
   const canCacheByScope = !options.fs && !options.hostFetcher && !options.customPlan;
-  // 同步封装：如果缓存可用直接返回，否则启动异步刷新并返回缓存或空壳
-  if (!options.force && canCacheByScope && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && Date.now() - cachedTokenHistoryAt < 15000) {
-    return cachedTokenHistory;
+  // 同步封装：优先通过轻量磁盘指纹判定缓存是否仍新鲜，磁盘有变动则立即触发异步刷新
+  if (!options.force && canCacheByScope && cachedTokenHistory && cachedTokenHistoryScope === scopeKey) {
+    if (cachedTokenHistoryDiskSig && Date.now() - cachedTokenHistoryAt < 300000) {
+      const curDiskSig = computeTokenHistoryFastDiskSig(options);
+      if (curDiskSig && curDiskSig === cachedTokenHistoryDiskSig) {
+        return cachedTokenHistory;
+      }
+    } else if (!cachedTokenHistoryDiskSig && Date.now() - cachedTokenHistoryAt < 15000) {
+      return cachedTokenHistory;
+    }
   }
   // 触发异步更新
   void collectTokenHistoryAsync(options);

@@ -328,6 +328,79 @@ test('collectTokenHistoryAsync: 超过 15s TTL 但磁盘账本与会话目录无
   }
 });
 
+test('collectTokenHistoryAsync: 15 秒内磁盘日志追加写入应立即穿透缓存，零点翻日同样不返回过期今日统计', async () => {
+  clearIncrementalReadCachesForTest();
+  const root = makeTempDir('ag-inc-hist-live-');
+  const cliRoot = path.join(root, '_cli');
+  const cid = '44444444-5555-6666-7777-888888888888';
+  const trDir = path.join(root, 'brain', cid, '.system_generated', 'logs');
+  const trPath = path.join(trDir, 'transcript.jsonl');
+  fs.mkdirSync(trDir, { recursive: true });
+  fs.mkdirSync(path.join(root, 'conversations'), { recursive: true });
+  fs.mkdirSync(cliRoot, { recursive: true });
+  const OrigDate = global.Date;
+  const baseDate = new OrigDate(2026, 11, 3, 23, 59, 50, 0);
+  let fakeNow = baseDate.getTime();
+  class FakeDate extends OrigDate {
+    constructor(...args) {
+      super(...(args.length ? args : [fakeNow]));
+    }
+    static now() {
+      return fakeNow;
+    }
+  }
+  const nowIso = baseDate.toISOString();
+  fs.writeFileSync(trPath, JSON.stringify({
+    step_index: 0,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    created_at: nowIso,
+    model: 'gemini-4-neon',
+    input_tokens: 600,
+    cache_read_tokens: 400,
+    output_tokens: 120
+  }) + '\n', 'utf8');
+  const opts = { agDir: root, agCliDir: cliRoot, skipWsl: true, disableWorker: true, allowHostOriginFallback: false, allowDaemonFallback: false };
+  try {
+    global.Date = FakeDate;
+    const h1 = await collector.collectTokenHistoryAsync(opts);
+    assert.equal(h1.summary.todayTokens, 1120);
+    assert.equal(getIncrementalReadStatsForTest().tokenHistoryDiskSigHits, 0);
+
+    // 2 秒后无磁盘写入：命中快速磁盘指纹缓存
+    fakeNow += 2000;
+    const h2 = await collector.collectTokenHistoryAsync(opts);
+    assert.ok(h1 === h2, '2 秒后无磁盘变化应直接命中指纹缓存');
+    assert.equal(getIncrementalReadStatsForTest().tokenHistoryDiskSigHits, 1);
+
+    // 3 秒后追加一条新响应（仍在旧 15 秒 TTL 内）：必须立即穿透缓存返回新今日 Token
+    fakeNow += 1000;
+    fs.appendFileSync(trPath, JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: nowIso,
+      model: 'gemini-4-neon',
+      input_tokens: 1000,
+      cache_read_tokens: 500,
+      output_tokens: 300
+    }) + '\n', 'utf8');
+    const h3 = await collector.collectTokenHistoryAsync(opts);
+    assert.notEqual(h3, h1, '磁盘追加后 15 秒内不得继续返回过期缓存');
+    assert.equal(h3.summary.todayTokens, 2920, '追加后的今日 Token 应立即累加生效');
+
+    // 跨过本地零点（23:59:53 -> 00:00:05，间隔 12 秒远小于 300 秒指纹上限且无任何磁盘写入）：日期键变化应穿透缓存并将今日 Token 归零
+    fakeNow += 12000;
+    const h4 = await collector.collectTokenHistoryAsync(opts);
+    assert.notEqual(h4, h3, '零点翻日后即使无磁盘写入也不应复用昨日缓存');
+    assert.equal(h4.summary.todayTokens, 0, '翻日后今日 Token 应立即归零');
+    assert.equal(h4.summary.grandTotalTokens, 2920, '历史累计总 Token 保持不变');
+  } finally {
+    global.Date = OrigDate;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function runTurnFooterPollingWithFakeClock(rendererSource) {
   let nowMs = 1_770_000_000_000;
   let timerIdSeq = 0;
